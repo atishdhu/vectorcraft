@@ -73,6 +73,8 @@ struct Host {
     /// The page's Web Locks for Data Recovery, started once before the first frame: a graphics
     /// restart keeps them, so the tab stays the owner of its recovery area.
     locks: Option<WebLocks>,
+    /// The bundled plug-ins, installed when the app starts ([`crate::bundled`]).
+    bundled: Rc<RefCell<Vec<(String, Vec<u8>)>>>,
     /// Graphics restarts so far.
     restarts: u32,
 }
@@ -90,7 +92,9 @@ pub fn start() {
         // Fallback fonts the first frame needs (Noto Sans Arabic), fetched while the loading text
         // shows; the rest load in the background once the app runs.
         crate::fonts::load_startup_fonts().await;
+        let bundled = Rc::new(RefCell::new(crate::bundled::fetch().await));
         let host = Host {
+            bundled,
             runner: eframe::WebRunner::new(),
             inbox: OpenInboxes::default(),
             place_inbox: Arc::default(),
@@ -174,7 +178,9 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
                         if let Err(e) = crate::api::install() {
                             log::error!("vectorcraft-web: couldn't install window.vectorcraft: {}", js_err(e));
                         }
-                        VectorcraftApp::new(Session::new(), services).with_control(control_rx)
+                        let mut app = VectorcraftApp::new(Session::new(), services).with_control(control_rx);
+                        crate::bundled::install(&mut app, std::mem::take(&mut *host.bundled.borrow_mut()));
+                        app
                     }
                 };
                 app.adopt_context(ctx);

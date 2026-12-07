@@ -121,7 +121,7 @@ fn leading(ui: &mut Ui, app: &mut VectorcraftApp) {
 fn trailing(ui: &mut Ui, app: &mut VectorcraftApp) {
     let safe = vectorcraft_plugins::safe_mode::active();
     Row::new().gap(Gap::Item).show(ui, |ui, _| {
-        for t in Trailing::SHOWN.into_iter().filter(|t| safe || *t != Trailing::Safe) {
+        for t in Trailing::SHOWN.into_iter().filter(|t| (safe || *t != Trailing::Safe) && (crate::community::SHOWN || *t != Trailing::Discord)) {
             match t.rank() {
                 Some(rank) => {
                     Row::new().fit_rank(rank).show(ui, |ui, _| t.show(app, ui));

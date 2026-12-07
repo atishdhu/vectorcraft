@@ -24,6 +24,10 @@ pub fn discord_button(app: &mut VectorcraftApp, ui: &mut Ui) {
     }
 }
 
+/// Whether the app bar's Discord button and Home's Community links show: off in a build made with
+/// `VECTORCRAFT_NO_COMMUNITY` set, for an app hosted inside another one. Help's items stay.
+pub const SHOWN: bool = option_env!("VECTORCRAFT_NO_COMMUNITY").is_none();
+
 /// The website, app page and GitHub links as (English label, URL), in that order: the one source
 /// About and Home list them from.
 pub fn link_urls(app: &mut VectorcraftApp) -> [(&'static str, String); 3] {

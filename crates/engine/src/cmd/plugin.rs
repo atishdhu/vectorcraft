@@ -756,7 +756,22 @@ fn panel_event(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => {}
     }
-    Ok(json!({"plugin": m.id, "panel": answer.panel, "results": results}))
+    s.panel_seq += 1;
+    s.panel_answers.insert(m.id.clone(), (s.panel_seq, answer.panel.clone()));
+    Ok(json!({"plugin": m.id, "panel": answer.panel, "results": results, "seq": s.panel_seq}))
+}
+
+/// `plugin.panelAnswer`: what panel plug-in `id` answered last, from the app or from automation →
+/// `{plugin, seq, panel}`, `panel` null before its first answer.
+fn panel_answer(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.panelAnswer";
+    let plugin = plugin_by_id(C, p)?;
+    let m = plugin.manifest();
+    if m.kind != Kind::Panel {
+        return Err(bad(C, format!("`{}` is a {}, not a panel", m.id, m.kind.name())));
+    }
+    let (seq, panel) = s.panel_answer(&m.id).map_or((0, Value::Null), |(n, v)| (n, v.clone()));
+    Ok(json!({"plugin": m.id, "seq": seq, "panel": panel}))
 }
 
 /// Ends the run that holds the documents ([`FilterRun::begin_calls`]) when command `c` (with params
@@ -1359,6 +1374,12 @@ impl Session {
     /// ([`Session::hand_in_checked_plugin`])?
     pub fn plugin_checked(&self, hash: &str) -> bool {
         self.plugin_checked.iter().any(|c| c.hash == hash)
+    }
+
+    /// Panel plug-in `id`'s latest answer and its number, which grows with each answer of any
+    /// panel: what its panel shows, whoever sent the event.
+    pub fn panel_answer(&self, id: &str) -> Option<(u64, &Value)> {
+        self.panel_answers.get(id).map(|(n, v)| (*n, v))
     }
 
     /// Does a plug-in run that calls commands hold the documents ([`FilterRun::begin_calls`])?
@@ -2528,6 +2549,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     }
     s.plugins_changed_for_events();
     s.panel_states.remove(id);
+    s.panel_answers.remove(id);
     Ok(json!({"removed": id}))
 }
 
@@ -2584,9 +2606,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Plug-in Panel Event",
             [],
             None,
-            "{id: a panel plug-in (kind \"panel\"), event: {type: \"open\"|\"click\"|\"change\"|\"file\"|\"selection\" (only to a panel whose manifest asks for it in `panelEvents`, and its answer runs no commands), target?: the field's id (click, change, file), value?: its new value (change), name?: the picked file's name, without its folder, and dataBase64?: its bytes, at most 4 MiB (file)}, values?: {field id: value} (the panel's fields as they are), artboard?: index (the active artboard; the app passes it, and the answer's command.batch gets it as its artboard)} run the panel's answer to the event: it is given the event, what it kept at its last event and the values, with the permission doc.read the selected paths and compound paths, and with state the data it keeps with the document, and returns what its panel shows, what it keeps and commands to run, which run as one command.batch (one undo step; one that fails rolls them all back, and the panel then keeps what it kept) with fileAccess false, so neither the answer nor a replay of its journal entry reads or writes a file. A panel runs only the commands its manifest's commandAllowlist names, each a command a plug-in may call, with params that name no file and no plug-in: one other refuses them all. A panel event runs on its own, not as a step of a command.batch or an action, and an answer with commands is refused while a filter's run holds the documents → {plugin, panel: what it shows, results: the batch's results}",
+            "{id: a panel plug-in (kind \"panel\"), event: {type: \"open\"|\"click\"|\"change\"|\"file\"|\"selection\" (only to a panel whose manifest asks for it in `panelEvents`, and its answer runs no commands), target?: the field's id (click, change, file), value?: its new value (change), name?: the picked file's name, without its folder, and dataBase64?: its bytes, at most 4 MiB (file)}, values?: {field id: value} (the panel's fields as they are), artboard?: index (the active artboard; the app passes it, and the answer's command.batch gets it as its artboard)} run the panel's answer to the event: it is given the event, what it kept at its last event and the values, with the permission doc.read the selected paths and compound paths, and with state the data it keeps with the document, and returns what its panel shows, what it keeps and commands to run, which run as one command.batch (one undo step; one that fails rolls them all back, and the panel then keeps what it kept) with fileAccess false, so neither the answer nor a replay of its journal entry reads or writes a file. A panel runs only the commands its manifest's commandAllowlist names, each a command a plug-in may call, with params that name no file and no plug-in: one other refuses them all. A panel event runs on its own, not as a step of a command.batch or an action, and an answer with commands is refused while a filter's run holds the documents → {plugin, panel: what it shows, results: the batch's results, seq: the answer's number, as plugin.panelAnswer gives it}",
             always,
             panel_event
+        ),
+        cmd!(
+            query "plugin.panelAnswer",
+            "Plug-in Panel Answer",
+            [],
+            None,
+            "{id: a panel plug-in} what the panel answered last, to an event the app or automation sent it (plugin.panelEvent): its panel draws that answer → {plugin, seq: grows with each answer of any panel (0: none yet), panel: what it shows, null before its first answer}",
+            always,
+            panel_answer
         ),
         cmd!(
             query "plugin.install",

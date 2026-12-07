@@ -17120,7 +17120,8 @@ the desktop app (Window › Plug-ins, `window.pluginPanel {id}`); `plugin.panelE
 event as its panel does (`{type: "open"}`, `{type: "click", target}`, `{type: "change", target, value}`, `{type:
 "file", target, name, dataBase64}`, or `{type: "selection"}` to one that asks for it) and runs the commands it answers
 with, each one its `commandAllowlist` names, as one undo step with no file access, returning `{plugin, panel,
-results}`. Before any event but a `selection` one, a pending edit (a Shape Builder merge, an edit in progress) is
+results, seq}`. The panel in the app then draws that answer, and `plugin.panelAnswer {id}` returns the latest one
+(`{plugin, seq, panel}`), whoever sent its event. Before any event but a `selection` one, a pending edit (a Shape Builder merge, an edit in progress) is
 finished first, as its own undo step; a failing panel then rolls back only the commands it answered with. Installing a
 panel needs a person's approval of the permissions it lists, `ui.panel` among them. A failing plug-in of another kind
 returns an error and leaves the document as it was (an export writes

@@ -126,6 +126,8 @@ impl Session {
             script_data_dir: None,
             plugin_output: None,
             panel_states: Default::default(),
+            panel_answers: Default::default(),
+            panel_seq: 0,
             plugin_checked: Vec::new(),
             plugin_calling: None,
             plugin_install_approval: None,

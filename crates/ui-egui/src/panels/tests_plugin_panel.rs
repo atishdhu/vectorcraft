@@ -848,3 +848,91 @@ fn a_plug_in_panel_shows_only_for_a_panel_plug_in_outside_presentation_mode() {
     app.run("window.panel.close", json!({"panel": panel})).unwrap();
     assert!(!open(&app, &panel));
 }
+
+const PICTURES: &str = "test.ui.pictures";
+
+fn draw_pictures(app: &mut VectorcraftApp, ui: &mut egui::Ui) {
+    plugin_panel::show(app, ui, &plugin_panel::panel_id(PICTURES));
+}
+
+/// A `w` by `h` PNG, base64.
+fn png(w: u32, h: u32) -> String {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(w, h, image::Rgba([200, 30, 30, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    vectorcraft_format::base64_encode(out.get_ref())
+}
+
+#[test]
+fn image_and_swatch_items_draw_and_send_clicks() {
+    let mut app = app_with_rect();
+    let items = json!({"panel": {"items": [
+        {"type": "image", "id": "plate", "alt": "Cyan plate", "dataBase64": png(40, 20), "width": 200},
+        {"type": "swatch", "id": "ink", "label": "PANTONE 485 C", "color": "#da291c"},
+        {"type": "swatch", "label": "Varnish", "color": "none"},
+    ]}});
+    let clicked_image = json!({"panel": {"items": [{"type": "text", "text": "Image clicked"}]}});
+    // The image is 40 px drawn at 200 pt: its centre is pixel (20, 10).
+    let needle = r#"{"target":"plate","type":"click","x":20,"y":10}"#;
+    let manifest = tpl::panel(PICTURES, ALLOWLIST, "[]");
+    put(&mut app, tpl::when_given_else(&manifest, tpl::Given::Input, needle, &clicked_image.to_string(), &items.to_string()));
+    app.run("window.pluginPanel", json!({"id": PICTURES})).unwrap();
+    let mut panel = Panel::new(app, draw_pictures);
+    panel.frame();
+    for shown in ["Cyan plate", "PANTONE 485 C", "Varnish"] {
+        assert!(panel.shows(shown), "{shown} not drawn");
+    }
+    assert_eq!(panel.app().ui.plugin_panels[PICTURES].error, None);
+    panel.click("Cyan plate");
+    assert!(panel.shows("Image clicked"), "the image's click wasn't sent with its pixel");
+}
+
+#[test]
+fn an_image_it_cant_draw_shows_its_alt_and_why() {
+    for (data, why) in [
+        ("", "has no data"),
+        ("not base64!", "isn't base64"),
+        (&vectorcraft_format::base64_encode(b"GIF89a....")[..], "isn't a PNG or a JPEG"),
+        (&png(plugin_panel::MAX_IMAGE_SIDE + 1, 1)[..], "can't be read"),
+    ] {
+        let mut app = app_with_rect();
+        let items = json!({"panel": {"items": [{"type": "image", "alt": "Heatmap", "dataBase64": data}]}});
+        install(&mut app, PICTURES, &items);
+        app.run("window.pluginPanel", json!({"id": PICTURES})).unwrap();
+        let mut panel = Panel::new(app, draw_pictures);
+        panel.frame();
+        assert!(panel.shows("Heatmap"), "alt not shown for {why}");
+        let ctx = panel.ctx().clone();
+        let e = plugin_panel::picture(&ctx, data).err().unwrap();
+        assert!(e.contains(why), "{e} for {why}");
+        assert!(panel.shows(&e), "{e} not shown");
+    }
+}
+
+#[test]
+fn an_image_is_decoded_once() {
+    let ctx = egui::Context::default();
+    let data = png(3, 2);
+    let a = plugin_panel::picture(&ctx, &data).unwrap();
+    let b = plugin_panel::picture(&ctx, &data).unwrap();
+    assert_eq!((a.id(), a.size()), (b.id(), [3, 2]));
+    assert_ne!(plugin_panel::picture(&ctx, &png(2, 3)).unwrap().id(), a.id());
+}
+
+#[test]
+fn a_panel_draws_the_answer_to_an_event_sent_from_elsewhere() {
+    let mut app = app_with_rect();
+    let shown = json!({"panel": {"items": [{"type": "text", "text": "Waiting"}]}});
+    let pushed = json!({"panel": {"items": [{"type": "text", "text": "Plates rendered"}]}});
+    let manifest = tpl::panel(PICTURES, ALLOWLIST, "[]");
+    put(&mut app, tpl::when_given_else(&manifest, tpl::Given::Input, r#""target":"plates""#, &pushed.to_string(), &shown.to_string()));
+    app.run("window.pluginPanel", json!({"id": PICTURES})).unwrap();
+    let mut panel = Panel::new(app, draw_pictures);
+    panel.frame();
+    assert!(panel.shows("Waiting"));
+    let sent = json!({"id": PICTURES, "event": {"type": "file", "target": "plates", "name": "plates.png", "dataBase64": png(2, 2)}});
+    let r = panel.app().session.execute("plugin.panelEvent", &sent).unwrap();
+    let asked = panel.app().session.execute("plugin.panelAnswer", &json!({"id": PICTURES})).unwrap();
+    assert_eq!((&asked["seq"], &asked["panel"]), (&r["seq"], &r["panel"]));
+    panel.frame();
+    assert!(panel.shows("Plates rendered"), "the panel kept its own answer");
+}

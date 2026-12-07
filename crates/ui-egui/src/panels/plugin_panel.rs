@@ -57,6 +57,12 @@ const MAX_ITEMS: usize = 500;
 /// How deep rows and groups nest.
 const MAX_DEPTH: usize = 6;
 
+/// A `swatch` item's chip, in points.
+const SWATCH: f32 = 16.0;
+
+/// Most pixels on either side of an `image` item.
+pub(super) const MAX_IMAGE_SIDE: u32 = 4096;
+
 /// The shortest time between two selection events to one panel, in seconds.
 const SELECTION_INTERVAL: f64 = 0.25;
 
@@ -81,6 +87,9 @@ pub struct PluginPanel {
     /// Whether its `open` event failed while a plug-in run held the documents: it is sent again
     /// once the run ends ([`show`]).
     pub retry_open: bool,
+    /// The number of the answer it draws (`plugin.panelAnswer`'s `seq`): a later one, to an event
+    /// sent from elsewhere, is drawn instead ([`adopt`]).
+    pub answered: u64,
 }
 
 /// The id of plug-in `plugin`'s panel (`plugin:org.example.shapes`).
@@ -198,6 +207,7 @@ fn send(app: &mut VectorcraftApp, id: &str, event: Value) {
     view.serial = serial;
     match r {
         Ok(v) => {
+            view.answered = v.get("seq").and_then(Value::as_u64).unwrap_or(view.answered);
             view.panel = v.get("panel").cloned().unwrap_or(Value::Null);
             let before = std::mem::take(&mut view.values);
             let mut budget = MAX_ITEMS;
@@ -381,6 +391,20 @@ fn number_bounds(item: &Value) -> NumberBounds {
     NumberBounds { min, max: max.max(min), fits: min <= max }
 }
 
+/// Panel plug-in `id`'s panel, when automation or a script sent its plug-in an event since the
+/// answer it draws: it draws that answer from then on, its fields taking their values as from an
+/// answer of its own ([`given_values`]).
+fn adopt(app: &mut VectorcraftApp, id: &str) {
+    let Some((seq, panel)) = app.session.panel_answer(id).map(|(n, p)| (n, p.clone())) else { return };
+    let Some(view) = app.ui.plugin_panels.get_mut(id).filter(|v| seq > v.answered) else { return };
+    view.answered = seq;
+    view.panel = panel;
+    let before = std::mem::take(&mut view.values);
+    let mut budget = MAX_ITEMS;
+    given_values(&view.panel, &before, &mut view.values, 0, &mut budget);
+    view.error = None;
+}
+
 /// Plug-in panel `panel`'s contents (the dock or its floating group draws its tab).
 pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut Ui, panel: &str) {
     let Some(id) = parse(panel).map(str::to_string) else { return };
@@ -398,6 +422,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut Ui, panel: &str) {
             v.retry_open = busy && v.error.is_some();
         }
     }
+    adopt(app, &id);
     let Some(view) = app.ui.plugin_panels.get(&id).cloned() else { return };
     let (mut values, mut groups) = (view.values, view.groups);
     let mut events = Vec::new();
@@ -501,6 +526,42 @@ fn read_picked(app: &VectorcraftApp, picked: Picked) -> Result<Result<(String, V
     Ok(Ok((name, bytes)))
 }
 
+/// The texture of an `image` item's `dataBase64`: a PNG or JPEG of at most [`MAX_FILE`] bytes and
+/// [`MAX_IMAGE_SIDE`] pixels a side, decoded once and kept while it is drawn (keyed by its data).
+pub(super) fn picture(ctx: &egui::Context, data: &str) -> Result<egui::TextureHandle, String> {
+    let mut h = DefaultHasher::new();
+    data.hash(&mut h);
+    let slot = egui::Id::unique(("plugin-panel-image", h.finish()));
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(slot)) {
+        return Ok(tex);
+    }
+    if data.is_empty() {
+        return Err("The image has no data.".into());
+    }
+    if vectorcraft_format::base64_decoded_len(data) > MAX_FILE as u64 {
+        return Err("The image is larger than 4 MiB.".into());
+    }
+    let bytes = vectorcraft_format::base64_decode(data).ok_or("The image's data isn't base64.")?;
+    let format = image::guess_format(&bytes).ok().filter(|f| matches!(f, image::ImageFormat::Png | image::ImageFormat::Jpeg));
+    let format = format.ok_or("The image isn't a PNG or a JPEG.")?;
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(MAX_IMAGE_SIDE), Some(MAX_IMAGE_SIDE));
+    reader.limits(limits);
+    let rgba = reader.decode().map_err(|e| format!("The image can't be read: {e}"))?.to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    let tex = ctx.load_texture("plugin-panel-image", egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(slot, tex.clone()));
+    Ok(tex)
+}
+
+/// A `swatch` item's `color`: `#rrggbb`, else none (a chip crossed out).
+fn color(hex: &str) -> Option<egui::Color32> {
+    let hex = hex.strip_prefix('#').filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+    Some(egui::Color32::from_rgb(byte(0)?, byte(2)?, byte(4)?))
+}
+
 /// The file extensions a file field's `extensions` list: lower-case letters and digits, 1-16 of
 /// them each, at most 16 extensions; others are left out.
 fn extensions(it: &Value) -> Vec<String> {
@@ -541,7 +602,9 @@ impl Fields<'_> {
     /// dialog for its `extensions`; off where the app can show none), `string` (a text field,
     /// `multiline` for several lines), `number` and `int` (`min`, `max`, `step`, `unit`), `bool` (a
     /// checkbox), `choice` (a dropdown of `options`), `row` (its `items` side by side) or `group`
-    /// (its `items` under a `label` that folds, `open` at first unless it says `false`). A control
+    /// (its `items` under a `label` that folds, `open` at first unless it says `false`), `image` (a
+    /// PNG or JPEG, [`Fields::image`]) or `swatch` (a colour chip, `#rrggbb` `color`, and its
+    /// `label`; with an `id` a click is an event). A control
     /// is named by its `label`, else by its `id`.
     fn item(&mut self, ui: &mut Ui, it: &Value, depth: usize) {
         let s = |k: &str| it.get(k).and_then(Value::as_str).unwrap_or_default();
@@ -633,6 +696,28 @@ impl Fields<'_> {
                     self.set(id, json!(o));
                 }
             }
+            "image" => self.image(ui, it, id),
+            "swatch" => {
+                let color = color(s("color"));
+                let mut clicked = false;
+                Row::new().show(ui, |ui, _| {
+                    let sense = if id.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(SWATCH, SWATCH), sense);
+                    let painter = ui.painter();
+                    match color {
+                        Some(c) => _ = painter.rect_filled(rect, 2.0, c),
+                        None => _ = painter.line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(1.5, super::swatches::OFF_MARK)),
+                    }
+                    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+                    let enabled = ui.is_enabled();
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
+                    clicked = response.clicked();
+                    Text::new(label.clone()).show(ui);
+                });
+                if clicked && enabled {
+                    self.events.push(json!({ "type": "click", "target": id }));
+                }
+            }
             "row" if depth < MAX_DEPTH => {
                 let items = it.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
                 Row::new().wrap(true).show(ui, |ui, _| self.items(ui, &items, depth + 1));
@@ -654,6 +739,39 @@ impl Fields<'_> {
                 self.groups.insert(group, open);
             }
             _ => {}
+        }
+    }
+
+    /// An `image` item: the PNG or JPEG of its `dataBase64`, at its `width` in points (else its
+    /// own), no wider than the panel, its height in proportion. With an `id` a click on it is an
+    /// event: `{"type": "click", "target": id, "x", "y"}` in the image's own pixels. Data it can't
+    /// draw shows its `alt` and why.
+    fn image(&mut self, ui: &mut Ui, it: &Value, id: &str) {
+        let alt = it.get("alt").and_then(Value::as_str).unwrap_or_default().to_string();
+        let data = it.get("dataBase64").and_then(Value::as_str).unwrap_or_default();
+        let tex = match picture(ui.ctx(), data) {
+            Ok(tex) => tex,
+            Err(e) => {
+                Text::new(alt).shade(Shade::Muted).show(ui);
+                Notice::new(Tone::Bad, e).show(ui);
+                return;
+            }
+        };
+        let [w, h] = tex.size().map(|v| v as f32);
+        let want = it.get("width").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).map_or(w, |v| v as f32);
+        let shown = want.min(ui.available_width()).max(1.0);
+        let sense = if id.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(shown, shown * h / w), sense);
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
+        let enabled = ui.is_enabled();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, enabled, alt.clone()));
+        if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let at = |v: f32, from: f32, len: f32, px: f32| ((v - from) / len * px).floor().clamp(0.0, px - 1.0) as u32;
+            let (x, y) = (at(p.x, rect.min.x, rect.width(), w), at(p.y, rect.min.y, rect.height(), h));
+            self.events.push(json!({ "type": "click", "target": id, "x": x, "y": y }));
         }
     }
 

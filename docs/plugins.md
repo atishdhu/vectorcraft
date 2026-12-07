@@ -371,6 +371,9 @@ own.
   were selected (not edits to them). It is sent while the panel shows, once a drag or typing ends, and at most every
   quarter of a second. Its answer runs no commands: one with commands is refused, as they could change the selection
   again.
+- **From elsewhere.** An event automation or a script sends (`plugin.panelEvent`) is answered as one from the panel,
+  and the panel then draws that answer. `plugin.panelAnswer {id}` returns the panel's latest answer and its number,
+  which grows with every answer, so a script can follow what a panel shows and what its buttons asked for.
 
 The panel draws the plug-in's last answer, the `items` of `panel`, top to bottom, scrolling when they are taller than
 the panel, with the app's own controls:
@@ -387,8 +390,12 @@ the panel, with the app's own controls:
 | `choice` | a dropdown | `id`, `label`?, `options` (strings), `value`? |
 | `row` | its `items` side by side | `items` |
 | `group` | its `items` under a heading that folds | `label`, `items`, `open`? (default true) |
+| `image` | a PNG or JPEG, at `width` points (default its own size), no wider than the panel, its height in proportion; with an `id`, a click is a `click` event with `x` and `y` in the image's own pixels | `dataBase64`, `alt`, `id`?, `width`? |
+| `swatch` | a colour chip and its label; with an `id`, a click is a `click` event | `label`, `color` (`#rrggbb`; anything else draws a crossed-out chip), `id`? |
 
-A control without a `label` is named by its `id`. A field takes the `value` the answer gives it, else keeps the one it
+An `image` takes at most 4 MiB of data and 4096 pixels a side, is decoded once while the panel shows it, and is named by
+its `alt`; one it can't draw shows its `alt` and why. A plug-in draws what it can in its own module and hands the panel
+pictures a server or another tool made through a `file` field or its `state`. A control without a `label` is named by its `id`. A field takes the `value` the answer gives it, else keeps the one it
 had. The `id` that a `click`, `change` or `file` event names is 1 to 64 bytes of UTF-8: a control with a longer one is
 drawn, but its events are refused. An item of another type is left out. At most 500 items are drawn, rows and groups
 nested at most 6 deep. A failed event keeps the plug-in's last answer and says why under the panel. A field the user

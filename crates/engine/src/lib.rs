@@ -280,6 +280,12 @@ pub struct Session {
     /// [`vectorcraft_plugins::registry::removed_at`] when it was given the state it answered: a
     /// removal in any session since ends it. Not saved.
     panel_states: std::collections::BTreeMap<String, (u64, serde_json::Value)>,
+    /// Each panel plug-in's latest answer (`plugin.panelEvent`'s `panel`), by plug-in id, numbered
+    /// from [`Session::panel_seq`] so a panel drawn in the app sees when an event sent from
+    /// elsewhere (automation, a script) answered it ([`Session::panel_answer`]). Not saved.
+    panel_answers: std::collections::BTreeMap<String, (u64, serde_json::Value)>,
+    /// The number of the latest panel answer.
+    panel_seq: u64,
     /// The modules a load in another place checked, with the manifest it read
     /// ([`Session::hand_in_checked_plugin`]), the newest last.
     plugin_checked: Vec<cmd::plugin::Checked>,

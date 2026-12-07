@@ -35,8 +35,9 @@ pub const MAX_FILE_NAME: usize = 1024;
 pub enum Event {
     /// The panel opened: the plug-in says what it shows.
     Open,
-    /// Button `target` was clicked.
-    Click { target: String },
+    /// Button, swatch or image `target` was clicked; an image's click comes `at` the pixel of the image clicked, `(x, y)`
+    /// from its top left.
+    Click { target: String, at: Option<(u32, u32)> },
     /// Field `target` was set to `value`.
     Change { target: String, value: Value },
     /// A file was picked with file field `target`: its `name`, without its folder, and its bytes,
@@ -51,7 +52,7 @@ pub enum Event {
 }
 
 impl Event {
-    /// The event `v` describes: `{"type": "open"}`, `{"type": "click", "target"}`,
+    /// The event `v` describes: `{"type": "open"}`, `{"type": "click", "target", "x"?, "y"?}`,
     /// `{"type": "change", "target", "value"}`, `{"type": "file", "target", "name", "dataBase64"}`
     /// or `{"type": "selection"}`.
     pub fn parse(v: &Value) -> std::result::Result<Event, String> {
@@ -61,7 +62,10 @@ impl Event {
         };
         match v.get("type").and_then(Value::as_str) {
             Some("open") => Ok(Event::Open),
-            Some("click") => Ok(Event::Click { target: target()? }),
+            Some("click") => {
+                let pixel = |k: &str| v.get(k).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                Ok(Event::Click { target: target()?, at: pixel("x").zip(pixel("y")) })
+            }
             Some("change") => Ok(Event::Change { target: target()?, value: v.get("value").cloned().unwrap_or(Value::Null) }),
             Some("file") => {
                 let target = target()?;
@@ -86,7 +90,8 @@ impl Event {
     pub fn to_json(&self) -> Value {
         match self {
             Event::Open => json!({"type": "open"}),
-            Event::Click { target } => json!({"type": "click", "target": target}),
+            Event::Click { target, at: None } => json!({"type": "click", "target": target}),
+            Event::Click { target, at: Some((x, y)) } => json!({"type": "click", "target": target, "x": x, "y": y}),
             Event::Change { target, value } => json!({"type": "change", "target": target, "value": value}),
             Event::File { target, name, data_base64 } => json!({"type": "file", "target": target, "name": name, "dataBase64": data_base64}),
             Event::Selection => json!({"type": "selection"}),
@@ -210,7 +215,20 @@ mod tests {
         assert_eq!(Event::parse(&json!({"type": "open"})), Ok(Event::Open));
         assert_eq!(Event::parse(&json!({"type": "selection"})), Ok(Event::Selection));
         assert_eq!(Event::Selection.to_json(), json!({"type": "selection"}));
-        assert_eq!(Event::parse(&json!({"type": "click", "target": "add"})), Ok(Event::Click { target: "add".into() }));
+        assert_eq!(Event::parse(&json!({"type": "click", "target": "add"})), Ok(Event::Click { target: "add".into(), at: None }));
+        let image = json!({"type": "click", "target": "plate", "x": 20, "y": 10});
+        let click = Event::parse(&image).unwrap();
+        assert_eq!(click, Event::Click { target: "plate".into(), at: Some((20, 10)) });
+        assert_eq!(click.to_json(), image);
+        // Half a pixel, or one coordinate alone, is no pixel.
+        assert_eq!(
+            Event::parse(&json!({"type": "click", "target": "plate", "x": 20})).unwrap().to_json(),
+            json!({"type": "click", "target": "plate"})
+        );
+        assert_eq!(
+            Event::parse(&json!({"type": "click", "target": "plate", "x": 1.5, "y": 2})).unwrap().to_json(),
+            json!({"type": "click", "target": "plate"})
+        );
         let change = Event::parse(&json!({"type": "change", "target": "width", "value": 40})).unwrap();
         assert_eq!(change, Event::Change { target: "width".into(), value: json!(40) });
         assert_eq!(change.to_json(), json!({"type": "change", "target": "width", "value": 40}));

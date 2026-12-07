@@ -921,7 +921,8 @@ fn an_image_is_decoded_once() {
 #[test]
 fn a_panel_draws_a_limited_number_of_images() {
     let mut app = app_with_rect();
-    let images: Vec<Value> = (0..=plugin_panel::MAX_IMAGES).map(|i| json!({"type": "image", "alt": format!("Plate {i}"), "dataBase64": png(2, 2)})).collect();
+    let images: Vec<Value> =
+        (0..=plugin_panel::MAX_IMAGES).map(|i| json!({"type": "image", "alt": format!("Plate {i}"), "dataBase64": png(2, 2)})).collect();
     install(&mut app, PICTURES, &json!({"panel": {"items": images}}));
     app.run("window.pluginPanel", json!({"id": PICTURES})).unwrap();
     let mut panel = Panel::new(app, draw_pictures);

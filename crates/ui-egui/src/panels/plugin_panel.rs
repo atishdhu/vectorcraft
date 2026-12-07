@@ -728,7 +728,12 @@ impl Fields<'_> {
                         Some(c) => _ = painter.rect_filled(rect, 2.0, c),
                         None => _ = painter.line_segment([rect.left_bottom(), rect.right_top()], egui::Stroke::new(1.5, super::swatches::OFF_MARK)),
                     }
-                    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color), egui::StrokeKind::Inside);
+                    painter.rect_stroke(
+                        rect,
+                        2.0,
+                        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                        egui::StrokeKind::Inside,
+                    );
                     let enabled = ui.is_enabled();
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
                     clicked = response.clicked();

@@ -62,6 +62,10 @@ const SWATCH: f32 = 16.0;
 
 /// Most pixels on either side of an `image` item.
 pub(super) const MAX_IMAGE_SIDE: u32 = 4096;
+/// Most `image` items one panel draws: the rest show their `alt`.
+pub(super) const MAX_IMAGES: usize = 16;
+/// Most decoded pictures kept, across panels, the least recently drawn dropped first.
+const KEPT_IMAGES: usize = 32;
 
 /// The shortest time between two selection events to one panel, in seconds.
 const SELECTION_INTERVAL: f64 = 0.25;
@@ -441,6 +445,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut Ui, panel: &str) {
                 pick: &mut pick,
                 can_pick,
                 budget: &mut budget,
+                images: 0,
             };
             f.items(ui, items, 0);
         }
@@ -527,12 +532,20 @@ fn read_picked(app: &VectorcraftApp, picked: Picked) -> Result<Result<(String, V
 }
 
 /// The texture of an `image` item's `dataBase64`: a PNG or JPEG of at most [`MAX_FILE`] bytes and
-/// [`MAX_IMAGE_SIDE`] pixels a side, decoded once and kept while it is drawn (keyed by its data).
+/// [`MAX_IMAGE_SIDE`] pixels a side, decoded once and kept among the last [`KEPT_IMAGES`] drawn (keyed by its data).
 pub(super) fn picture(ctx: &egui::Context, data: &str) -> Result<egui::TextureHandle, String> {
     let mut h = DefaultHasher::new();
     data.hash(&mut h);
-    let slot = egui::Id::unique(("plugin-panel-image", h.finish()));
-    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(slot)) {
+    let key = h.finish();
+    let slot = egui::Id::unique("plugin-panel-images");
+    let kept = ctx.data_mut(|d| {
+        let list = d.get_temp_mut_or_default::<Vec<(u64, egui::TextureHandle)>>(slot);
+        let i = list.iter().position(|(k, _)| *k == key)?;
+        let hit = list.remove(i);
+        list.insert(0, hit.clone());
+        Some(hit.1)
+    });
+    if let Some(tex) = kept {
         return Ok(tex);
     }
     if data.is_empty() {
@@ -547,11 +560,16 @@ pub(super) fn picture(ctx: &egui::Context, data: &str) -> Result<egui::TextureHa
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(MAX_IMAGE_SIDE), Some(MAX_IMAGE_SIDE));
+    limits.max_alloc = Some(u64::from(MAX_IMAGE_SIDE) * u64::from(MAX_IMAGE_SIDE) * 4);
     reader.limits(limits);
     let rgba = reader.decode().map_err(|e| format!("The image can't be read: {e}"))?.to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     let tex = ctx.load_texture("plugin-panel-image", egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), egui::TextureOptions::LINEAR);
-    ctx.data_mut(|d| d.insert_temp(slot, tex.clone()));
+    ctx.data_mut(|d| {
+        let list = d.get_temp_mut_or_default::<Vec<(u64, egui::TextureHandle)>>(slot);
+        list.insert(0, (key, tex.clone()));
+        list.truncate(KEPT_IMAGES);
+    });
     Ok(tex)
 }
 
@@ -585,6 +603,8 @@ struct Fields<'a> {
     can_pick: bool,
     /// How many more items may be drawn.
     budget: &'a mut usize,
+    /// How many `image` items were drawn.
+    images: usize,
 }
 
 impl Fields<'_> {
@@ -749,7 +769,9 @@ impl Fields<'_> {
     fn image(&mut self, ui: &mut Ui, it: &Value, id: &str) {
         let alt = it.get("alt").and_then(Value::as_str).unwrap_or_default().to_string();
         let data = it.get("dataBase64").and_then(Value::as_str).unwrap_or_default();
-        let tex = match picture(ui.ctx(), data) {
+        self.images += 1;
+        let tex = if self.images > MAX_IMAGES { Err(format!("A panel shows at most {MAX_IMAGES} images.")) } else { picture(ui.ctx(), data) };
+        let tex = match tex {
             Ok(tex) => tex,
             Err(e) => {
                 Text::new(alt).shade(Shade::Muted).show(ui);
